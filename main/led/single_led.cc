@@ -24,12 +24,15 @@ SingleLed::SingleLed(gpio_num_t gpio) {
     led_strip_rmt_config_t rmt_config = {};
     rmt_config.resolution_hz = 10 * 1000 * 1000; // 10MHz
 
-    ESP_ERROR_CHECK(led_strip_new_rmt_device(&strip_config, &rmt_config, &led_strip_));
+  ESP_ERROR_CHECK(
+      led_strip_new_rmt_device(&strip_config, &rmt_config, &led_strip_));
     led_strip_clear(led_strip_);
 
+    // ==================== 闪烁定时器 ====================
     esp_timer_create_args_t blink_timer_args = {
-        .callback = [](void *arg) {
-            auto led = static_cast<SingleLed*>(arg);
+      .callback =
+          [](void *arg) {
+            auto led = static_cast<SingleLed *>(arg);
             led->OnBlinkTimer();
         },
         .arg = this,
@@ -38,10 +41,25 @@ SingleLed::SingleLed(gpio_num_t gpio) {
         .skip_unhandled_events = false,
     };
     ESP_ERROR_CHECK(esp_timer_create(&blink_timer_args, &blink_timer_));
+    
+    // ==================== 预警超时定时器 ====================
+    // 当预警模式设置了持续时间时，此定时器到期后自动退出预警模式
+    esp_timer_create_args_t warning_timer_args = {
+        .callback = [](void *arg) {
+            auto led = static_cast<SingleLed*>(arg);
+            led->OnWarningTimeout();
+        },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "warning_timer",
+        .skip_unhandled_events = false,
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&warning_timer_args, &warning_timer_));
 }
 
 SingleLed::~SingleLed() {
     esp_timer_stop(blink_timer_);
+    esp_timer_stop(warning_timer_);  // 停止预警定时器
     if (led_strip_ != nullptr) {
         led_strip_del(led_strip_);
     }
@@ -75,9 +93,7 @@ void SingleLed::TurnOff() {
     led_strip_clear(led_strip_);
 }
 
-void SingleLed::BlinkOnce() {
-    Blink(1, 100);
-}
+void SingleLed::BlinkOnce() { Blink(1, 100); }
 
 void SingleLed::Blink(int times, int interval_ms) {
     StartBlinkTask(times, interval_ms);
@@ -115,8 +131,74 @@ void SingleLed::OnBlinkTimer() {
     }
 }
 
+// ==================== 预警模式实现 ====================
+
+/**
+ * @brief 设置预警模式
+ * 
+ * 预警模式下，LED的颜色和状态不会被设备状态机(OnStateChanged)覆盖，
+ * 确保预警灯光能够正常显示。
+ * 
+ * @param enabled      是否开启预警模式
+ * @param duration_ms  预警持续时间(毫秒)，0表示无限持续直到手动关闭
+ */
+void SingleLed::SetWarningMode(bool enabled, int duration_ms) {
+    bool should_restore_state = false;
+    
+    {  // 锁作用域开始
+        std::lock_guard<std::mutex> lock(mutex_);
+        
+        warning_mode_ = enabled;
+        esp_timer_stop(warning_timer_);  // 先停止之前的定时器
+        
+        if (enabled && duration_ms > 0) {
+            // 设置定时器，到期后自动退出预警模式并恢复正常状态
+            esp_timer_start_once(warning_timer_, duration_ms * 1000);  // 转换为微秒
+            ESP_LOGI(TAG, "Warning mode enabled, duration: %d ms", duration_ms);
+        } else if (enabled) {
+            ESP_LOGI(TAG, "Warning mode enabled, infinite duration");
+        } else {
+            ESP_LOGI(TAG, "Warning mode disabled");
+            should_restore_state = true;  // 标记需要恢复状态
+        }
+    }  // 锁作用域结束，释放锁
+    
+    // 在锁外调用OnStateChanged，避免死锁
+    if (should_restore_state) {
+        OnStateChanged();
+    }
+}
+
+/**
+ * @brief 预警超时回调
+ * 
+ * 当预警持续时间到期时，自动退出预警模式并恢复LED到正常设备状态
+ */
+void SingleLed::OnWarningTimeout() {
+    ESP_LOGI(TAG, "Warning timeout, restoring normal LED state");
+    
+    {  // 锁作用域
+        std::lock_guard<std::mutex> lock(mutex_);
+        warning_mode_ = false;
+    }  // 释放锁
+    
+    // 在锁外调用OnStateChanged，避免死锁
+    OnStateChanged();
+}
+
+// =======================================================
+
 
 void SingleLed::OnStateChanged() {
+    // ==================== 预警模式优先级检测 ====================
+    // 预警模式优先级最高，当处于预警模式时，不响应设备状态变化
+    // 这确保了预警灯光不会被对话状态（如listening/speaking）覆盖
+    if (warning_mode_) {
+        ESP_LOGD(TAG, "Warning mode active, ignoring state change");
+        return;
+    }
+    // ============================================================
+    
     auto& app = Application::GetInstance();
     auto device_state = app.GetDeviceState();
     switch (device_state) {

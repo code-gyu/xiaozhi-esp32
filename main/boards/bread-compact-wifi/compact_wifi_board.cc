@@ -9,6 +9,7 @@
 #include "lamp_controller.h"
 #include "led/single_led.h"
 #include "assets/lang_config.h"
+#include "usb_hid_keyboard.h"
 
 #include <esp_log.h>
 #include <driver/i2c_master.h>
@@ -152,6 +153,10 @@ private:
         static LampController lamp(LAMP_GPIO);
     }
 
+    void InitializeUsbHidKeyboard() {
+        UsbHidKeyboard::GetInstance().Initialize();
+    }
+
 public:
     CompactWifiBoard() :
         boot_button_(BOOT_BUTTON_GPIO),
@@ -162,6 +167,7 @@ public:
         InitializeSsd1306Display();
         InitializeButtons();
         InitializeTools();
+        InitializeUsbHidKeyboard();
     }
 
     virtual Led* GetLed() override {

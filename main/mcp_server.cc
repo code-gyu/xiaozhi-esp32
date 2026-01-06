@@ -63,6 +63,61 @@ void McpServer::AddCommonTools() {
             return true;
         });
     
+    // ==================== 灯光预警控制工具 ====================
+    // 用于业务系统联动的灯光预警功能
+    // 预警模式下LED不会被设备状态(录音/播放)覆盖
+    auto led = board.GetLed();
+    if (led) {
+        AddTool("self.light.warning", 
+            "灯光预警控制，用于警告或提醒用户。预警模式下灯光不会被对话状态覆盖。\n"
+            "参数说明:\n"
+            "  color: 灯光颜色 - red(红色/危险), yellow(黄色/警告), green(绿色/正常), blue(蓝色/信息)\n"
+            "  mode: 灯光模式 - blink(闪烁), solid(常亮), off(关闭)\n"
+            "  duration: 持续时间(毫秒) - 0表示持续显示直到手动关闭",
+            PropertyList({
+                Property("color", kPropertyTypeString, std::string("red")),     // 默认红色
+                Property("mode", kPropertyTypeString, std::string("blink")),    // 默认闪烁
+                Property("duration", kPropertyTypeInteger, 5000, 0, 60000)      // 默认5秒
+            }), 
+            [led](const PropertyList& properties) -> ReturnValue {
+                std::string color = properties["color"].value<std::string>();
+                std::string mode = properties["mode"].value<std::string>();
+                int duration = properties["duration"].value<int>();
+                
+                ESP_LOGI("MCP", "Light warning: color=%s, mode=%s, duration=%d", 
+                         color.c_str(), mode.c_str(), duration);
+                
+                // 进入预警模式（优先级最高，不被设备状态覆盖）
+                led->SetWarningMode(true, duration);
+                
+                // 设置颜色
+                if (color == "red") {
+                    led->SetColor(255, 0, 0);         // 红色 - 危险/错误
+                } else if (color == "yellow") {
+                    led->SetColor(255, 200, 0);       // 黄色 - 警告
+                } else if (color == "green") {
+                    led->SetColor(0, 255, 0);         // 绿色 - 正常/成功
+                } else if (color == "blue") {
+                    led->SetColor(0, 0, 255);         // 蓝色 - 信息
+                } else {
+                    led->SetColor(255, 255, 255);     // 未知颜色使用白色
+                }
+                
+                // 设置模式
+                if (mode == "blink") {
+                    led->StartContinuousBlink(500);   // 500ms间隔闪烁
+                } else if (mode == "solid") {
+                    led->TurnOn();                    // 常亮
+                } else if (mode == "off") {
+                    led->TurnOff();
+                    led->SetWarningMode(false);       // 关灯时退出预警模式
+                }
+                
+                return true;
+            });
+    }
+    // ==========================================================
+    
     auto backlight = board.GetBacklight();
     if (backlight) {
         AddTool("self.screen.set_brightness",
